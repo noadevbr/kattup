@@ -40,7 +40,7 @@ printf "\n  Sibe Installer\n"
 printf "  Sibe %s · Whisker-LS %s\n\n" \
     "$SIBE_VERSION" "$WHISKER_VERSION"
 
-for cmd in curl uname install awk; do
+for cmd in curl uname install awk grep; do
     command -v "$cmd" >/dev/null 2>&1 ||
         error "Required command not found: $cmd"
 done
@@ -75,32 +75,54 @@ fi
 
 info "Platform: ${PLATFORM}/${ARCH}"
 
-mkdir -p "$INSTALL_DIR"
-
 get_hash() {
-    case "$1-$2" in
+    local platform="$1"
+    local arch="$2"
+    local component="$3"
+
+    case "$platform-$arch" in
         linux-aarch64)
-            [[ "$3" == "sibe" ]] && echo "e1f76f21af9fbda74b320bb5017ba375270f04af58f841c3b31349f2631f6b85" ||
+            if [[ "$component" == "sibe" ]]; then
+                echo "e1f76f21af9fbda74b320bb5017ba375270f04af58f841c3b31349f2631f6b85"
+            else
                 echo "f6d7a0d2a1daab41d4272ec9701df63e6498cbca887fed445e63de7c620d1a24"
+            fi
             ;;
+
         linux-x86)
-            [[ "$3" == "sibe" ]] && echo "8867bacf09703ff19015bcde83b48baf2f942885c64e07e12d2cac1196b6073c" ||
+            if [[ "$component" == "sibe" ]]; then
+                echo "8867bacf09703ff19015bcde83b48baf2f942885c64e07e12d2cac1196b6073c"
+            else
                 echo "26a2732cbbf72a616192667c0ff6307d8b3ecbbb2ce6ac511304b74469842174"
+            fi
             ;;
+
         linux-x86_64)
-            [[ "$3" == "sibe" ]] && echo "f83b04aa1d25801ee9d680e880d864943ad5934334a9c7287bca7678cef2a3ad" ||
+            if [[ "$component" == "sibe" ]]; then
+                echo "f83b04aa1d25801ee9d680e880d864943ad5934334a9c7287bca7678cef2a3ad"
+            else
                 echo "edfe6b6d799f8d7a8885bf4324d218995d987b68cfc13d89e513e5e1a6bf1f0c"
+            fi
             ;;
+
         macos-aarch64)
-            [[ "$3" == "sibe" ]] && echo "1f9c90436a66e85a6a070bed383b0987a237d9fa4e4dab4216257ef1bc8683946" ||
+            if [[ "$component" == "sibe" ]]; then
+                echo "1f9c90436a66e85a6a070bed383b0987a237d9fa4e4dab4216257ef1bc8683946"
+            else
                 echo "a15bcbd6e66a85a6a070bed383b0987a237d9fa4e4dab4216257ef1bc8683946"
+            fi
             ;;
+
         macos-x86_64)
-            [[ "$3" == "sibe" ]] && echo "eafe7c9db49a44aeb831e74285a588afa604e5a9db4457da1a586f9fef97586e" ||
+            if [[ "$component" == "sibe" ]]; then
+                echo "eafe7c9db49a44aeb831e74285a588afa604e5a9db4457da1a586f9fef97586e"
+            else
                 echo "15d4084977c4a2a80492b1c89b767c74b72ee758addf346d03e414018447d2f0"
+            fi
             ;;
+
         *)
-            error "No release available for ${PLATFORM}/${ARCH}."
+            error "No release available for ${platform}/${arch}."
             ;;
     esac
 }
@@ -110,17 +132,16 @@ install_binary() {
     local repo="$2"
     local version="$3"
     local asset="$4"
-    local hash="$5"
+    local expected_hash="$5"
 
     local file="$TEMP_DIR/$name"
     local url="https://github.com/$repo/releases/download/$version/$asset"
+    local actual_hash
 
     info "Downloading $name..."
 
     curl -fL --progress-bar "$url" -o "$file" ||
         error "Failed to download $name."
-
-    local actual_hash
 
     if [[ "$HASH_COMMAND" == "sha256sum" ]]; then
         actual_hash="$(sha256sum "$file" | awk '{print $1}')"
@@ -128,13 +149,16 @@ install_binary() {
         actual_hash="$(shasum -a 256 "$file" | awk '{print $1}')"
     fi
 
-    [[ "$actual_hash" == "$hash" ]] ||
+    if [[ "$actual_hash" != "$expected_hash" ]]; then
         error "Checksum mismatch for $name."
+    fi
 
     install -m 755 "$file" "$INSTALL_DIR/$name"
 
     success "$name installed."
 }
+
+mkdir -p "$INSTALL_DIR"
 
 printf "\n  Installing Sibe\n"
 
@@ -163,15 +187,67 @@ if [[ "$ANSWER" =~ ^[Yy]([Ee][Ss])?$ ]]; then
         "$(get_hash "$PLATFORM" "$ARCH" whisker)"
 fi
 
+add_to_path() {
+    local shell_name
+    local config
+    local line
+
+    shell_name="$(basename "${SHELL:-bash}")"
+
+    case "$shell_name" in
+        fish)
+            config="$HOME/.config/fish/config.fish"
+            line='fish_add_path "$HOME/.local/bin"'
+
+            mkdir -p "$(dirname "$config")"
+            ;;
+
+        zsh)
+            config="$HOME/.zshrc"
+            line='export PATH="$HOME/.local/bin:$PATH"'
+            ;;
+
+        bash)
+            if [[ -f "$HOME/.bashrc" ]]; then
+                config="$HOME/.bashrc"
+            elif [[ -f "$HOME/.bash_profile" ]]; then
+                config="$HOME/.bash_profile"
+            else
+                config="$HOME/.bashrc"
+            fi
+
+            line='export PATH="$HOME/.local/bin:$PATH"'
+            ;;
+
+        *)
+            warning "Unknown shell: $shell_name"
+            warning "Add ~/.local/bin to PATH manually."
+            return
+            ;;
+    esac
+
+    if [[ -f "$config" ]] && grep -Fq '.local/bin' "$config"; then
+        info "PATH already configured."
+    else
+        printf '\n%s\n' "$line" >> "$config"
+        success "Updated $(basename "$config")."
+    fi
+
+    export PATH="$INSTALL_DIR:$PATH"
+}
+
+printf "\n  Configuring PATH\n"
+
+add_to_path
+
 printf "\n"
-
-if [[ ":$PATH:" != *":$INSTALL_DIR:"* ]]; then
-    warning "$INSTALL_DIR is not in your PATH."
-    printf "\n  Add this to your shell configuration:\n"
-    printf "  export PATH=\"\$HOME/.local/bin:\$PATH\"\n"
-fi
-
 success "Installation complete."
 
-printf "\n  Binaries: %s\n" "$INSTALL_DIR"
-printf "  Run 'sibe --help' to get started.\n\n"
+printf "\n  Installed binaries:\n"
+printf "  ${PURPLE}%s${RESET}\n" "$INSTALL_DIR/sibe"
+
+if [[ "$ANSWER" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+    printf "  ${PURPLE}%s${RESET}\n" "$INSTALL_DIR/whisker-ls"
+fi
+
+printf "\n  Run 'sibe --help' to get started.\n\n"
